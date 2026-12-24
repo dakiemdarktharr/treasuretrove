@@ -1,6 +1,9 @@
 import type { NextConfig } from 'next';
+// Page Content-Security-Policy carries a per-request nonce and is set in src/proxy.ts.
 const config: NextConfig = {
   poweredByHeader: false,
+  // Stops `next dev` from rewriting AGENTS.md.
+  experimental: { agentUpgrade: false },
   async headers() {
     return [
       {
@@ -10,10 +13,19 @@ const config: NextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+          { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains' },
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+        ],
+      },
+      {
+        source: '/api/:path*',
+        headers: [
           {
             key: 'Content-Security-Policy',
-            value: `default-src 'self'; script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
+            value:
+              "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
           },
+          { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
         ],
       },
     ];

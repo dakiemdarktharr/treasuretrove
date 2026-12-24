@@ -1,4 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import { cookies } from 'next/headers';
 import { getDb, type SessionRecord, type UserRecord } from './db';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -29,17 +30,60 @@ export async function verifyPassword(password: string, hash: string) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 export const SESSION_COOKIE = 'tt_session';
+export const DEVICE_COOKIE = 'tt_device';
+const isProduction = () => process.env.NODE_ENV === 'production';
+/** `__Host-` pins a cookie to this exact HTTPS host. Development runs on plain HTTP. */
+export const cookieName = (base: string) => (isProduction() ? `__Host-${base}` : base);
+export const cookieOptions = (maxAge?: number) => ({
+  httpOnly: true,
+  secure: isProduction(),
+  sameSite: 'lax' as const,
+  path: '/',
+  ...(maxAge === undefined ? {} : { maxAge }),
+});
+/** The current cookie name first, then the unprefixed one issued before the prefix existed. */
+export const sessionCookieNames = () => [...new Set([cookieName(SESSION_COOKIE), SESSION_COOKIE])];
+export const isToken = (value: string | undefined): value is string =>
+  !!value && /^[a-f0-9]{64}$/.test(value);
 export async function currentUser() {
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
-  const db = await getDb();
-  const session = await db
-    .collection<SessionRecord>('sessions')
-    .findOne({ _id: hashToken(token), expiresAt: { $gt: new Date() } });
-  if (!session) return null;
-  return db
-    .collection<UserRecord>('users')
-    .findOne({ _id: session.userId }, { projection: { email: 1 } });
+  const store = await cookies();
+  for (const name of sessionCookieNames()) {
+    const token = store.get(name)?.value;
+    if (!isToken(token)) continue;
+    const db = await getDb();
+    const session = await db
+      .collection<SessionRecord>('sessions')
+      .findOne({ _id: hashToken(token), expiresAt: { $gt: new Date() } });
+    if (!session) continue;
+    const user = await db
+      .collection<UserRecord>('users')
+      .findOne({ _id: session.userId }, { projection: { email: 1 } });
+    if (user) return user;
+  }
+  return null;
+}
+export function safeEqual(a: string, b: string) {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+/** Vercel overwrites these headers, so callers cannot choose their own address there. */
+export function clientIp(req: NextRequest) {
+  const ip = (
+    req.headers.get('x-vercel-forwarded-for') ||
+    req.headers.get('x-forwarded-for') ||
+    'local'
+  )
+    .split(',')[0]
+    .trim();
+  if (!isIPv6(ip) || ip.includes('.')) return ip;
+  // One connection usually owns a whole IPv6 /64, so limit the block rather than one address.
+  const [head, tail] = ip.split('::').map((part) => (part ? part.split(':') : []));
+  const full = tail ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  return full
+    .slice(0, 4)
+    .map((part) => parseInt(part, 16).toString(16))
+    .join(':');
 }
 export async function requireUser() {
   const user = await currentUser();
@@ -49,7 +93,12 @@ export async function requireUser() {
 export function checkOrigin(req: NextRequest) {
   const origin = req.headers.get('origin');
   const allowedHost = req.headers.get('host');
-  if (!origin || new URL(origin).host !== allowedHost)
+  let host: string | undefined;
+  try {
+    // `Origin: null` and other unparsable values are refused, not treated as a server fault.
+    host = origin ? new URL(origin).host : undefined;
+  } catch {}
+  if (!host || host !== allowedHost)
     throw new ApiError(403, 'Request not allowed. Refresh and try again.');
 }
 export async function readBody(req: NextRequest, max = 3_000_000) {
@@ -79,19 +128,43 @@ export async function readBody(req: NextRequest, max = 3_000_000) {
     throw new ApiError(400, 'Invalid request data.');
   }
 }
-export async function rateLimit(key: string, maximum: number, windowMs: number) {
+/**
+ * Counts one attempt in a shared, fixed window and throws once `maximum` is passed. The returned
+ * function gives the attempt back, for counters that should only remember failures. Counting before
+ * the work (not after) keeps a burst of parallel requests inside the limit.
+ */
+export async function rateLimit(
+  key: string,
+  maximum: number,
+  windowMs: number,
+  message = 'Too many attempts. Please try again later.',
+) {
   const db = await getDb();
   const bucket = Math.floor(Date.now() / windowMs);
   const id = hashToken(`${key}:${bucket}`);
-  const result = await db
-    .collection<{ _id: string; count: number; expiresAt: Date }>('limits')
-    .findOneAndUpdate(
-      { _id: id },
-      { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 1) * windowMs) } },
-      { upsert: true, returnDocument: 'after' },
-    );
-  if ((result?.count || 0) > maximum)
-    throw new ApiError(429, 'Too many attempts. Please try again later.');
+  const limits = db.collection<{ _id: string; count: number; expiresAt: Date }>('limits');
+  const result = await limits.findOneAndUpdate(
+    { _id: id },
+    { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 1) * windowMs) } },
+    { upsert: true, returnDocument: 'after' },
+  );
+  if ((result?.count || 0) > maximum) throw new ApiError(429, message);
+  return async () => {
+    await limits.updateOne({ _id: id }, { $inc: { count: -1 } });
+  };
+}
+const memoryCounts = new Map<string, { bucket: number; count: number }>();
+/**
+ * A per-server-instance limit with no database write, for cheap high-volume reads. Best effort:
+ * it damps a runaway loop but is not a hard quota.
+ */
+export function memoryLimit(key: string, maximum: number, windowMs: number) {
+  const bucket = Math.floor(Date.now() / windowMs);
+  const entry = memoryCounts.get(key);
+  const count = entry?.bucket === bucket ? entry.count + 1 : 1;
+  if (memoryCounts.size >= 5000 && !entry) memoryCounts.clear();
+  memoryCounts.set(key, { bucket, count });
+  if (count > maximum) throw new ApiError(429, 'Too many picture requests. Wait a few minutes.');
 }
 export function apiFailure(error: unknown) {
   if (error instanceof ApiError)

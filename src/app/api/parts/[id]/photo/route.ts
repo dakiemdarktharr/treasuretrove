@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, type PartRecord } from '@/lib/db';
-import { apiFailure, ApiError, requireUser } from '@/lib/security';
+import { apiFailure, ApiError, memoryLimit, requireUser } from '@/lib/security';
 import { objectId } from '@/lib/parts-server';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
+    // Room for a full 500-picture inventory to reload many times over.
+    memoryLimit(`photo-read:${user._id}`, 6000, 600_000);
     const part = await (
       await getDb()
     )

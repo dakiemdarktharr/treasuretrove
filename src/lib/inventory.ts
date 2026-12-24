@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { CATEGORIES } from './categories';
+// zod tests for eval() support otherwise, which the page's security policy blocks and reports.
+z.config({ jitless: true });
 export { FAMILIES } from './categories';
 export const GROUPS = CATEGORIES;
 export type GroupName = (typeof GROUPS)[number]['name'];
@@ -78,7 +80,7 @@ export function resolveGroup(group: string, usage = '', type = '', partId = ''):
     ? (group as GroupName)
     : suggestGroup(usage, type, partId);
 }
-export function searchParts(parts: Part[], query: string) {
+export function searchParts<T extends Part>(parts: T[], query: string) {
   const q = query.trim().toLowerCase();
   if (!q) return parts;
   const compact = normalizeId(q);

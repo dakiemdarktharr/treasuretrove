@@ -9,6 +9,9 @@ export type UserRecord = {
   createdAt: Date;
 };
 export type SessionRecord = { _id: string; userId: ObjectId; expiresAt: Date };
+/** A browser that has signed in successfully before; `_id` is the hash of its cookie. */
+export type DeviceRecord = { _id: string; userId: ObjectId; expiresAt: Date };
+export type LockRecord = { _id: string; token: string; expiresAt: Date };
 export type PartRecord = {
   _id: ObjectId;
   ownerId: ObjectId;
@@ -30,6 +33,20 @@ declare global {
   var treasureDb: Promise<Db> | undefined;
 }
 
+export async function ensureIndexes(db: Db) {
+  const expires = [{ expiresAt: 1 }, { expireAfterSeconds: 0 }] as const;
+  await Promise.all([
+    db.collection('users').createIndex({ email: 1 }, { unique: true }),
+    db.collection('sessions').createIndex(...expires),
+    db.collection('sessions').createIndex({ userId: 1 }),
+    db.collection('devices').createIndex(...expires),
+    db.collection('devices').createIndex({ userId: 1 }),
+    db.collection('parts').createIndex({ ownerId: 1, partKey: 1 }, { unique: true }),
+    db.collection('limits').createIndex(...expires),
+    db.collection('locks').createIndex(...expires),
+  ]);
+}
+
 export function getDb(): Promise<Db> {
   if (!global.treasureDb) {
     global.treasureDb = (async () => {
@@ -39,13 +56,7 @@ export function getDb(): Promise<Db> {
       try {
         await client.connect();
         const db = client.db(process.env.MONGODB_DB || 'treasuretrove');
-        await Promise.all([
-          db.collection('users').createIndex({ email: 1 }, { unique: true }),
-          db.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-          db.collection('sessions').createIndex({ userId: 1 }),
-          db.collection('parts').createIndex({ ownerId: 1, partKey: 1 }, { unique: true }),
-          db.collection('limits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-        ]);
+        await ensureIndexes(db);
         return db;
       } catch (error) {
         await client.close();

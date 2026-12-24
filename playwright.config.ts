@@ -5,11 +5,19 @@ export default defineConfig({
   workers: 1,
   timeout: 60000,
   use: {
-    baseURL: process.env.TEST_BASE_URL || 'http://localhost:3000',
+    baseURL: process.env.TEST_BASE_URL || 'http://127.0.0.1:4310',
     channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge',
     headless: true,
     viewport: { width: 1440, height: 960 },
     trace: 'retain-on-failure',
   },
+  // Run `npm run build` first. Starts it with an empty in-memory database, never the real one.
+  webServer: process.env.TEST_BASE_URL
+    ? undefined
+    : {
+        command: 'npm run dev:memory -- start --port 4310',
+        url: 'http://127.0.0.1:4310/',
+        timeout: 60000,
+      },
   reporter: 'list',
 });
