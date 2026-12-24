@@ -173,6 +173,9 @@ export function apiFailure(error: unknown) {
   console.error(
     'TreasureTrove request failed:',
     error instanceof Error ? error.name : 'UnknownError',
+    // Codes such as ENOTFOUND or ETIMEOUT name the kind of failure and carry no secrets.
+    String((error as { code?: unknown })?.code ?? 'no code').slice(0, 40),
+    String((error as { syscall?: unknown })?.syscall ?? '').slice(0, 40),
   );
   return NextResponse.json(
     { error: 'Could not reach your inventory. Please try again.' },
