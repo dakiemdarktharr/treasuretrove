@@ -4,6 +4,7 @@ import {
   GLSL3,
   HalfFloatType,
   Mesh,
+  MeshDepthMaterial,
   MeshLambertMaterial,
   NoBlending,
   OrthographicCamera,
@@ -20,45 +21,66 @@ import {
  * Two-step comic print. The scene is drawn once into two buffers (flat colour, and normal + depth + tone),
  * then a single full-screen pass adds ink outlines and halftone dots.
  */
-export type PrintMaterial = MeshLambertMaterial & { userData: { paint: { value: number } } };
-export function printMaterial(kind: 'solid' | 'drawer' | 'floor' = 'solid') {
+/** All drawers are one mesh. For each: x is how far it is pulled out, y how much of its front is painted. */
+export type DrawerState = { value: Vector2[] };
+const SLIDE = `transformed.z += uDrawer[int(aDrawer + .5)].x;`;
+const drawerHead = (n: number) => `attribute float aDrawer; uniform vec2 uDrawer[${n}];`;
+
+/** Casts the drawers' shadows from where they have been pulled to. */
+export function drawerShadow(state: DrawerState) {
+  const material = new MeshDepthMaterial();
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uDrawer = state;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${drawerHead(state.value.length)}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SLIDE}`);
+  };
+  return material;
+}
+export function printMaterial(
+  kind: 'solid' | 'drawer' | 'floor' = 'solid',
+  drawers: DrawerState = { value: [] },
+) {
   const material = new MeshLambertMaterial({
     vertexColors: kind !== 'floor',
     side: kind === 'solid' ? DoubleSide : FrontSide,
     blending: NoBlending,
-  }) as PrintMaterial;
-  material.userData.paint = { value: 1 };
+  });
   material.customProgramCacheKey = () => `print-${kind}`;
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.uPaint = material.userData.paint;
+    if (kind === 'drawer') shader.uniforms.uDrawer = drawers;
     shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>\n${kind === 'drawer' ? SLIDE : ''}`,
+      )
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vNorm; varying float vViewZ; varying vec2 vInfo;
         ${kind === 'floor' ? '' : 'attribute vec2 aInfo;'}
-        ${kind === 'drawer' ? 'attribute vec3 color2; varying vec3 vColor2; varying vec2 vFront;' : ''}`,
+        ${kind === 'drawer' ? 'attribute vec3 color2; attribute vec2 aFront; varying vec3 vColor2; varying vec3 vFront;' : ''}
+        ${kind === 'drawer' ? drawerHead(drawers.value.length) : ''}`,
       )
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
         vNorm = normalize(transformedNormal); vViewZ = mvPosition.z;
         vInfo = ${kind === 'floor' ? 'vec2(0.)' : 'aInfo'};
-        ${kind === 'drawer' ? 'vColor2 = color2; vFront = position.xy;' : ''}`,
+        ${kind === 'drawer' ? 'vColor2 = color2; vFront = vec3(aFront, uDrawer[int(aDrawer + .5)].y);' : ''}`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         layout(location = 1) out highp vec4 gInfo;
-        uniform float uPaint;
         varying vec3 vNorm; varying float vViewZ; varying vec2 vInfo;
-        ${kind === 'drawer' ? 'varying vec3 vColor2; varying vec2 vFront;' : ''}`,
+        ${kind === 'drawer' ? 'varying vec3 vColor2; varying vec3 vFront;' : ''}`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        ${kind === 'drawer' ? 'diffuseColor.rgb = mix(vColor2, diffuseColor.rgb, step(length(vFront - vec2(.36, 0.)), uPaint * 1.6));' : ''}
+        ${kind === 'drawer' ? 'diffuseColor.rgb = mix(vColor2, diffuseColor.rgb, step(length(vFront.xy - vec2(.36, 0.)), vFront.z * 1.6));' : ''}
         vec3 flatColor = diffuseColor.rgb;
         diffuseColor.rgb = vec3(1.);`,
       )
@@ -161,7 +183,11 @@ export class PrintPass {
   set cell(value: number) {
     this.quad.material.uniforms.uCell.value = value;
   }
-  resize(width: number, height: number, dpr: number) {
+  resize(width: number, height: number, dpr: number, samples = 4) {
+    if (this.target.samples !== samples) {
+      this.target.dispose();
+      this.target.samples = samples;
+    }
     this.target.setSize(width, height);
     this.quad.material.uniforms.uSize.value.set(width, height);
     this.quad.material.uniforms.uDpr.value = dpr;

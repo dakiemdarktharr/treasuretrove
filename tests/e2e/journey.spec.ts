@@ -11,12 +11,20 @@ test.beforeEach(({ page }) => {
   );
 });
 test.afterEach(() => expect(errors).toEqual([]));
-const live = (page: Page) => page.locator('.stage[data-mode=live]').waitFor();
+const live = async (page: Page) => {
+  await page.locator('.stage[data-mode=live]').waitFor();
+  await page.locator('.loader').waitFor({ state: 'detached' });
+};
+/** A person can only start once the loading screen has gone. */
+const open = async (page: Page, path: string) => {
+  await page.goto(path);
+  await page.locator('.loader').waitFor({ state: 'detached' });
+};
 const title = (page: Page, name: string | RegExp) =>
   expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
 
 test('front page to demo part with the mouse, Back, refresh and pasted links', async ({ page }) => {
-  await page.goto('/');
+  await open(page, '/');
   await live(page);
   await page.getByRole('button', { name: 'NE555' }).click();
   await page.getByRole('link', { name: /NE555P/ }).click();
@@ -34,14 +42,14 @@ test('front page to demo part with the mouse, Back, refresh and pasted links', a
   await title(page, 'ADC & DAC');
   await page.goBack();
   await title(page, 'Amplifiers & timers');
-  await page.goto('/demo?q=weather');
+  await open(page, '/demo?q=weather');
   await title(page, '4 parts for “weather”');
-  await page.goto('/demo/drawers/not-a-drawer');
+  await open(page, '/demo/drawers/not-a-drawer');
   await title(page, 'No drawer has that label.');
 });
 
 test('clicking the 3D cabinet opens that drawer', async ({ page }) => {
-  await page.goto('/demo');
+  await open(page, '/demo');
   await live(page);
   await page.locator('.slot a[href="/demo/drawers/servos"] polygon').click();
   await title(page, 'Servos');
@@ -52,7 +60,7 @@ test('account: recovery key, empty cabinet, file, adjust, edit, delete, sign out
   page,
 }) => {
   const email = `journey-${Date.now()}@example.invalid`;
-  await page.goto('/register');
+  await open(page, '/register');
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Create account' }).click();
@@ -87,7 +95,7 @@ test('account: recovery key, empty cabinet, file, adjust, edit, delete, sign out
   await title(page, /1 part for/);
   await page.keyboard.press('Enter');
   await title(page, 'ESP32-S3');
-  await page.goto('/new?id=esp32s3');
+  await open(page, '/new?id=esp32s3');
   await page.getByRole('button', { name: 'File it' }).click();
   await expect(page.getByText(/already in your inventory/)).toBeVisible();
   await page.goBack();
@@ -99,7 +107,7 @@ test('account: recovery key, empty cabinet, file, adjust, edit, delete, sign out
   await page.getByRole('button', { name: 'Account' }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await title(page, /Every electronic/);
-  await page.goto('/drawers');
+  await open(page, '/drawers');
   await expect(page).toHaveURL('/login');
 
   await page.getByRole('link', { name: 'Forgot password?' }).click();
@@ -126,7 +134,7 @@ test('phone size: no sideways scroll, bottom bar works', async ({ browser }) => 
     '/demo/parts/ne555p',
     '/demo/new',
   ]) {
-    await page.goto(path);
+    await open(page, path);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
       path,
@@ -145,7 +153,7 @@ test('reduced motion and no WebGL still work', async ({ browser }) => {
   await page.addInitScript(() => {
     HTMLCanvasElement.prototype.getContext = () => null;
   });
-  await page.goto('/demo');
+  await open(page, '/demo');
   await page.locator('.stage[data-mode=still]').waitFor();
   await page.locator('.slot a[href="/demo/drawers/leds"] polygon').click();
   await title(page, 'LEDs');
@@ -155,7 +163,7 @@ test('reduced motion and no WebGL still work', async ({ browser }) => {
 test('found by hand testing: scroll, search typing, double click, recovery key, edit then Back', async ({
   page,
 }) => {
-  await page.goto('/demo');
+  await open(page, '/demo');
   await live(page);
   // Back returns to the same place in a long list.
   await page.evaluate(() => scrollTo(0, 3000));
@@ -174,7 +182,7 @@ test('found by hand testing: scroll, search typing, double click, recovery key, 
   await expect(search).toHaveValue('abXYcd');
   await expect(page).toHaveURL('/demo?q=abXYcd');
   // A double click only asks.
-  await page.goto('/demo/parts/sg90');
+  await open(page, '/demo/parts/sg90');
   await page.getByRole('button', { name: 'Delete' }).dblclick();
   await expect(page.getByRole('button', { name: 'Delete for good' })).toBeVisible();
   await page.getByRole('button', { name: 'Keep it' }).click();
@@ -185,7 +193,7 @@ test('found by hand testing: scroll, search typing, double click, recovery key, 
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page).toHaveURL('/demo/parts/sg90');
   // The recovery key survives Back.
-  await page.goto('/login');
+  await open(page, '/login');
   await page.getByRole('link', { name: 'Create an account' }).click();
   await page.getByLabel('Email').fill(`key-${Date.now()}@example.invalid`);
   await page.getByLabel('Password', { exact: true }).fill(password);
@@ -194,4 +202,23 @@ test('found by hand testing: scroll, search typing, double click, recovery key, 
   await page.goBack();
   await title(page, 'Keep this key.');
   await page.getByLabel('I saved my recovery key').check();
+});
+
+test('the loading screen lasts about two seconds and blocks the page until it leaves', async ({
+  page,
+}) => {
+  await page.goto('/', { waitUntil: 'commit' });
+  await expect(page.getByRole('status', { name: 'Loading TreasureTrove' })).toBeVisible();
+  await expect(page.locator('.app')).toHaveAttribute('inert', '');
+  await page.locator('.loader[data-on=false]').waitFor({ state: 'attached' });
+  const shown = await page.evaluate(
+    () => performance.now() - performance.getEntriesByName('first-contentful-paint')[0].startTime,
+  );
+  expect(shown).toBeGreaterThan(1950);
+  await expect(page.locator('.app')).not.toHaveAttribute('inert', '');
+  await page.locator('.loader').waitFor({ state: 'detached' });
+  // It never comes back between pages.
+  await page.getByRole('link', { name: 'Open the demo' }).click();
+  await title(page, /pieces/);
+  await expect(page.locator('.loader')).toHaveCount(0);
 });

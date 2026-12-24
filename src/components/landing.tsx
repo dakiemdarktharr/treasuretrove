@@ -9,6 +9,9 @@ import { stage } from '@/lib/stage';
 import { TroveMark } from './brand';
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
+const write = (el: HTMLElement, text: string) => {
+  if (el.textContent !== text) el.textContent = text;
+};
 const ID = 'ESP32-WROOM-32';
 const FILED = new Set(DRAWERS.map((d) => d.slug));
 const NOT_FILED = new Set([...FILED].filter((s) => s !== 'development-boards'));
@@ -38,8 +41,8 @@ export default function Landing() {
       const a = track(file.current!);
       const b = track(take.current!);
       const letters = Math.round(clamp(a.at / 0.4) * ID.length);
-      typed.current!.textContent = ID.slice(0, letters) || '\u00a0';
-      count.current!.textContent = String(b.at < 0.35 ? 14 : b.at < 0.6 ? 13 : 12);
+      write(typed.current, ID.slice(0, letters) || '\u00a0');
+      write(count.current, String(b.at < 0.35 ? 14 : b.at < 0.6 ? 13 : 12));
       if (a.near) {
         const lift = 1 - clamp((a.at - 0.42) / 0.4);
         const slug = 'development-boards';

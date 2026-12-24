@@ -135,6 +135,7 @@ async function cabinet(
   document.body.append(c);
   c.style.cssText = `width:${w}px;height:${h}px;position:fixed;left:0;top:0`;
   const s = new CabinetScene(c);
+  for (const _ of s.build());
   s.setReduced(true);
   s.resize(w, h);
   s.update({

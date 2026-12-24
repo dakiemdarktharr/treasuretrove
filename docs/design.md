@@ -26,3 +26,10 @@ Bricolage Grotesque for everything except part numbers, which are in DM Mono. Si
 ## Pictures
 
 All posters, part drawings and models are original, made in code for this project. Earlier posters were drawn from web photos and have been removed.
+
+## Loading and speed
+
+- The loading screen (`src/components/loader.tsx`) shows for two seconds on the first visit, or longer while the cabinet is not ready. On a refresh it leaves as soon as the cabinet is ready. It never appears between pages.
+- It moves with CSS transforms only, so it stays smooth while the cabinet is being modelled behind it.
+- All 56 drawers are one mesh. Shadows are redrawn only when a drawer or the held part moves.
+- Behind the loading screen the scene times itself and picks the best of four quality levels the device draws smoothly. Without a usable graphics chip it falls back to the still picture.

@@ -1403,9 +1403,10 @@ export const OBJECTS: Record<string, Draw[]> = {
 const cache = new Map<string, BufferGeometry>();
 /** `key` is a drawer slug with an optional object number, for example "leds" or "leds:1". */
 export function partGeometry(key: string) {
+  const [slug, n = '0'] = key.split(':');
+  key = `${slug}:${n}`;
   const hit = cache.get(key);
   if (hit) return hit;
-  const [slug, n] = key.split(':');
   const list = OBJECTS[slug] ?? OBJECTS.uncategorized;
   const kit = new Kit();
   (list[Number(n) || 0] ?? list[0])(kit);

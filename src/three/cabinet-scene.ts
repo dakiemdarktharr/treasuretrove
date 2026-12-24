@@ -9,6 +9,7 @@ import {
   PlaneGeometry,
   Scene,
   Shape,
+  Vector2,
   Vector3,
   WebGLRenderer,
   type BufferGeometry,
@@ -30,9 +31,10 @@ import {
   type Drawer,
   type View,
 } from '@/lib/cabinet';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Kit } from './kit';
 import { partGeometry } from './parts';
-import { PrintPass, printMaterial, type PrintMaterial } from './print';
+import { PrintPass, drawerShadow, printMaterial } from './print';
 
 const RED = '#c65336';
 const INK = '#292a24';
@@ -50,6 +52,13 @@ export type SceneState = {
   /** A part lifted out of a drawer. `lift` runs from 0 (inside) to 1 (held up). */
   held: { drawer: string; key: string; lift: number } | null;
 };
+/** From best looking to fastest. The scene steps down until this device draws it smoothly. */
+const TIERS = [
+  { dpr: 2, samples: 4, shadow: 2048 },
+  { dpr: 1.35, samples: 4, shadow: 1024 },
+  { dpr: 1, samples: 2, shadow: 1024 },
+  { dpr: 0.75, samples: 0, shadow: 512 },
+];
 type Spring = { x: number; v: number; to: number };
 const spring = (x: number): Spring => ({ x, v: 0, to: x });
 
@@ -162,6 +171,16 @@ function drawerGeometry(d: Drawer) {
   const painted = make(false);
   const bare = make(true);
   painted.setAttribute('color2', bare.getAttribute('color') as BufferAttribute);
+  const spot = painted.getAttribute('position');
+  const front = new Float32Array(spot.count * 2);
+  for (let i = 0; i < spot.count; i++) {
+    front[i * 2] = spot.getX(i);
+    front[i * 2 + 1] = spot.getY(i);
+  }
+  painted.setAttribute('aFront', new BufferAttribute(front, 2));
+  const which = new Float32Array(spot.count).fill(d.index);
+  painted.setAttribute('aDrawer', new BufferAttribute(which, 1));
+  painted.translate(d.x, d.y, 0);
   return painted;
 }
 
@@ -171,16 +190,8 @@ export class CabinetScene {
   private scene = new Scene();
   private camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 80);
   private cabinet = new Group();
-  private drawers = new Map<
-    string,
-    {
-      def: Drawer;
-      mesh: Mesh<BufferGeometry, PrintMaterial>;
-      pull: Spring;
-      paint: Spring;
-      filling?: Mesh;
-    }
-  >();
+  private drawers = new Map<string, { def: Drawer; pull: Spring; paint: Spring; filling?: Mesh }>();
+  private fronts = { value: DRAWERS.map(() => new Vector2()) };
   private solid = printMaterial();
   private held: Mesh | null = null;
   /** The posters' coloured circle, standing behind whatever is held up. */
@@ -196,34 +207,32 @@ export class CabinetScene {
   private last = 0;
   private placed = false;
   private slow = 0;
+  private tier = 0;
   private dpr = 1;
   private size = { w: 1, h: 1 };
   private state: SceneState | null = null;
   private reduced = false;
 
-  constructor(private canvas: HTMLCanvasElement) {
+  /** `strict` refuses devices that would have to draw 3D without a graphics chip. */
+  constructor(canvas: HTMLCanvasElement, strict = false) {
     this.renderer = new WebGLRenderer({
       canvas,
       alpha: true,
       antialias: false,
       powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: strict,
     });
     this.renderer.setClearColor(new Color(0, 0, 0), 0);
     this.renderer.autoClear = false;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = PCFShadowMap;
+    // Shadows are redrawn only when something that casts one has moved.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.scene.add(this.cabinet);
     this.cabinet.rotation.y = YAW;
-    const shell = new Mesh(caseGeometry(), this.solid);
-    shell.castShadow = shell.receiveShadow = true;
-    this.cabinet.add(shell);
-    for (const def of DRAWERS) {
-      const mesh = new Mesh(drawerGeometry(def), printMaterial('drawer'));
-      mesh.castShadow = mesh.receiveShadow = true;
-      mesh.position.set(def.x, def.y, 0);
-      this.cabinet.add(mesh);
-      this.drawers.set(def.slug, { def, mesh, pull: spring(0), paint: spring(0) });
-    }
+    for (const def of DRAWERS)
+      this.drawers.set(def.slug, { def, pull: spring(0), paint: spring(0) });
     this.disc.material = this.solid;
     this.disc.visible = false;
     this.scene.add(this.disc);
@@ -235,7 +244,6 @@ export class CabinetScene {
     this.camera.lookAt(0, 0, 0);
     this.light.position.set(-7.5, 15, 13);
     this.light.castShadow = true;
-    this.light.shadow.mapSize.set(2048, 2048);
     const box = this.light.shadow.camera;
     [box.left, box.right, box.top, box.bottom, box.near, box.far] = [-11, 11, 11, -9, 1, 45];
     this.light.shadow.bias = -0.0012;
@@ -244,17 +252,73 @@ export class CabinetScene {
     this.scene.add(this.light, this.light.target);
     document.addEventListener('visibilitychange', this.wake);
   }
-  get ready() {
-    return this.placed;
+  /** Models the cabinet in small steps, so the page stays responsive between them. */
+  *build() {
+    const shell = new Mesh(caseGeometry(), this.solid);
+    shell.castShadow = shell.receiveShadow = true;
+    this.cabinet.add(shell);
+    yield;
+    const pieces: BufferGeometry[] = [];
+    for (const def of DRAWERS) {
+      pieces.push(drawerGeometry(def));
+      yield;
+    }
+    const all = new Mesh(mergeGeometries(pieces)!, printMaterial('drawer', this.fronts));
+    pieces.forEach((g) => g.dispose());
+    all.customDepthMaterial = drawerShadow(this.fronts);
+    all.castShadow = all.receiveShadow = true;
+    all.frustumCulled = false;
+    this.cabinet.add(all);
+  }
+  /** Compiles the shaders, then picks the best quality this device can draw smoothly. */
+  async prepare() {
+    this.renderer.setRenderTarget(this.pass.target);
+    const compiled = this.renderer.compileAsync(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    await compiled;
+    const time = () => {
+      const from = performance.now();
+      this.draw();
+      const gl = this.renderer.getContext();
+      // Reading a pixel back waits until the graphics chip has really finished.
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      return performance.now() - from;
+    };
+    for (;;) {
+      // The first draw at each quality also sets it up, so it is not counted.
+      time();
+      let best = Infinity;
+      for (let i = 0; i < 4 && best > 14; i++) {
+        await new Promise((r) => setTimeout(r));
+        best = Math.min(best, time());
+        if (best > 400) throw new Error('Too slow for 3D');
+      }
+      const last = this.tier === TIERS.length - 1;
+      if (last && best > 50) throw new Error('Too slow for 3D');
+      if (last || best <= 14) return;
+      this.tier = best > 60 ? TIERS.length - 1 : this.tier + 1;
+      this.resize(this.size.w, this.size.h);
+    }
   }
   resize(w: number, h: number) {
     this.size = { w, h };
     // Ink lines need more than one sample per pixel on ordinary screens.
-    this.dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), w < 700 ? 2 : 1.75);
-    if (this.slow > 24) this.dpr = 1;
+    const tier = TIERS[this.tier];
+    const full = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), w < 700 ? 2 : 1.75);
+    this.dpr = Math.min(full, tier.dpr);
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
-    this.pass.resize(Math.round(w * this.dpr), Math.round(h * this.dpr), this.dpr);
+    const [pw, ph] = [Math.round(w * this.dpr), Math.round(h * this.dpr)];
+    this.pass.resize(pw, ph, this.dpr, tier.samples);
+    const { shadow } = this.light;
+    if (shadow.mapSize.x !== tier.shadow) {
+      shadow.mapSize.set(tier.shadow, tier.shadow);
+      shadow.map?.dispose();
+      shadow.map = null;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    // Resizing empties the canvas, so fill it again before the browser shows it.
+    if (this.placed) this.draw();
     this.wake();
   }
   setReduced(value: boolean) {
@@ -288,14 +352,19 @@ export class CabinetScene {
       this.disc.geometry = new Kit().cyl(1, 1, 0.06, tint, { r: [QUARTER, 0, 0] }, 72).merge();
       this.heldKey = held.key;
       this.heldDrawer = held.drawer;
-      this.lift = spring(0);
-      this.turn = spring(-2.6);
-      this.turn.to = 0;
+      this.lift.x = this.lift.v = 0;
+      this.turn.x = -2.6;
+      this.turn.v = this.turn.to = 0;
+      this.renderer.shadowMap.needsUpdate = true;
     }
     this.lift.to = held ? held.lift : 0;
     if (!this.placed || this.reduced) this.settle();
     this.placed = true;
     this.wake();
+  }
+  /** Models what is inside a drawer ahead of time, so opening it never waits. */
+  warm(slug: string) {
+    partGeometry(slug);
   }
   /** Turns the held part. Used by dragging and by the turn button. */
   spin(by: number, now = false) {
@@ -303,26 +372,30 @@ export class CabinetScene {
     if (now) this.turn.x += by;
     this.wake();
   }
-  private springs(): [Spring, number, number][] {
+  private all: [spring: Spring, k: number, c: number, castsShadow: boolean][] = [];
+  private springs() {
+    if (this.all.length) return this.all;
     const f = this.frame;
-    const out: [Spring, number, number][] = [
-      [f.x, 90, 19],
-      [f.y, 90, 19],
-      [f.scale, 90, 19],
-      [f.cx, 90, 19],
-      [f.cy, 90, 19],
-      [this.lift, 70, 14],
-      [this.turn, 46, 11],
+    const out: typeof this.all = [
+      [f.x, 90, 19, false],
+      [f.y, 90, 19, false],
+      [f.scale, 90, 19, false],
+      [f.cx, 90, 19, false],
+      [f.cy, 90, 19, false],
+      [this.lift, 70, 14, true],
+      [this.turn, 46, 11, true],
     ];
     // Drawers run on rails: quick, with one small knock at the stop.
-    for (const d of this.drawers.values()) out.push([d.pull, 210, 21], [d.paint, 34, 12]);
-    return out;
+    for (const d of this.drawers.values())
+      out.push([d.pull, 210, 21, true], [d.paint, 34, 12, false]);
+    return (this.all = out);
   }
   private settle() {
     for (const [s] of this.springs()) {
       s.x = s.to;
       s.v = 0;
     }
+    this.renderer.shadowMap.needsUpdate = true;
   }
   private wake = () => {
     if (!this.raf && !document.hidden) {
@@ -336,12 +409,18 @@ export class CabinetScene {
     const elapsed = now - this.last;
     this.last = now;
     if (elapsed > 26 && elapsed < 200) this.slow++;
-    else if (this.slow > 0 && this.slow <= 24) this.slow -= 0.5;
-    if (this.slow === 25 && this.dpr > 1) return this.resize(this.size.w, this.size.h);
+    else if (this.slow > 0) this.slow -= 0.5;
+    if (this.slow > 20 && this.tier < TIERS.length - 1) {
+      this.slow = 0;
+      this.tier++;
+      this.resize(this.size.w, this.size.h);
+    }
     let moving = false;
     const steps = Math.max(1, Math.min(8, Math.round(elapsed / 5)));
     const dt = Math.min(0.04, elapsed / 1000) / steps;
-    for (const [s, k, c] of this.springs()) {
+    for (const [s, k, c, casts] of this.springs()) {
+      if (s.x === s.to && s.v === 0) continue;
+      if (casts) this.renderer.shadowMap.needsUpdate = true;
       for (let i = 0; i < steps; i++) {
         s.v += (k * (s.to - s.x) - c * s.v) * dt;
         s.x += s.v * dt;
@@ -368,17 +447,20 @@ export class CabinetScene {
     this.pass.line = Math.min(2.4, Math.max(1.1, scale / 34));
     this.pass.cell = Math.min(5, Math.max(3, scale / 15));
     for (const d of this.drawers.values()) {
-      d.mesh.position.z = Math.max(0, d.pull.x) * REACH;
-      d.mesh.material.userData.paint.value = d.paint.x;
+      const out = Math.max(0, d.pull.x) * REACH;
+      this.fronts.value[d.def.index].set(out, d.paint.x);
       const showing = d.pull.x > 0.3 && d.paint.x > 0.2;
       if (showing && !d.filling) {
         d.filling = new Mesh(partGeometry(d.def.slug), this.solid);
         d.filling.scale.setScalar(0.4);
-        d.filling.position.set(0, -d.def.h / 2 + 0.12, -0.75);
+        d.filling.position.set(d.def.x, d.def.y - d.def.h / 2 + 0.12, 0);
         d.filling.castShadow = d.filling.receiveShadow = true;
-        d.mesh.add(d.filling);
+        this.cabinet.add(d.filling);
       }
-      if (d.filling) d.filling.visible = showing && !(this.heldDrawer === d.def.slug && this.held);
+      if (d.filling) {
+        d.filling.position.z = out - 0.75;
+        d.filling.visible = showing && !(this.heldDrawer === d.def.slug && this.held);
+      }
     }
     if (this.held) this.placeHeld();
     this.pass.render(this.renderer, this.scene, this.camera);
@@ -422,10 +504,7 @@ export class CabinetScene {
   dispose() {
     cancelAnimationFrame(this.raf);
     document.removeEventListener('visibilitychange', this.wake);
-    for (const d of this.drawers.values()) {
-      d.mesh.geometry.dispose();
-      d.mesh.material.dispose();
-    }
+    this.cabinet.children.forEach((c) => (c as Mesh).geometry.dispose());
     this.pass.dispose();
     this.renderer.dispose();
   }

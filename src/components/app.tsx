@@ -1,7 +1,8 @@
 'use client';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { AnimatePresence, LazyMotion, MotionConfig, domAnimation } from 'motion/react';
+import * as m from 'motion/react-m';
 import { LayoutGrid, Plus, Search, User, X, Rows3 } from 'lucide-react';
 import { DRAWERS, drawerBySlug, slugByName } from '@/lib/cabinet';
 import { searchParts } from '@/lib/inventory';
@@ -13,6 +14,7 @@ import Auth, { KeyScreen } from './auth';
 import { TroveMark } from './brand';
 import { DrawerPage, Drawers, Home, type Prefs } from './inventory';
 import Landing from './landing';
+import Loader, { useLoading } from './loader';
 import PartPage from './part';
 import PartForm from './part-form';
 import Stage from './stage';
@@ -62,6 +64,7 @@ function Shell({
   const popped = useRef(false);
   const home = base || '/';
   const pathKey = keyOf(base, route);
+  const [loading, sceneReady] = useLoading();
 
   const say = useCallback((text: string, bad = false) => setNote({ text, bad, n: Date.now() }), []);
   useEffect(() => {
@@ -230,133 +233,145 @@ function Shell({
     'aria-current': on ? ('page' as const) : undefined,
   });
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="app" data-page={key ? 'auth' : route.page} data-inside={inside}>
-        <a className="skip" href="#content">
-          Skip to content
-        </a>
-        <Stage
-          page={key ? 'auth' : route.page}
-          counts={inside ? counts : null}
-          painted={painted}
-          linkBase={inside ? base : '/demo'}
-          bare={inside}
-        />
-        <header className="top">
-          <Link className="brand" href={inside ? home : '/'} aria-label="TreasureTrove home">
-            <TroveMark size={36} />
-            <span>treasuretrove</span>
-          </Link>
-          {inside ? (
-            <>
-              <nav aria-label="Main" className="tabs">
-                <Link {...tab(home, route.page === 'home')}>Parts</Link>
-                <Link
-                  {...tab(`${base}/drawers`, route.page === 'drawers' || route.page === 'drawer')}
-                >
-                  Drawers
-                </Link>
-              </nav>
-              <form
-                role="search"
-                className="search"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const hits = text.trim() ? searchParts(items, text) : [];
-                  if (hits.length === 1) go(`${base}/parts/${hits[0].id}`);
-                  else if (text.trim() && !hits.length && !store.loading)
-                    go(`${base}/new?id=${encodeURIComponent(text.trim())}`);
-                }}
-              >
-                <Search size={20} aria-hidden="true" />
-                <input
-                  ref={field}
-                  aria-label="Search parts"
-                  placeholder="Part ID, name or shelf"
-                  autoComplete="off"
-                  spellCheck={false}
-                  enterKeyHint="search"
-                  value={text}
-                  maxLength={100}
-                  onChange={(e) =>
-                    (e.nativeEvent as InputEvent).isComposing
-                      ? setText(e.target.value)
-                      : search(e.target.value)
-                  }
-                  onCompositionEnd={(e) => search(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
-                    if (text) search('', true);
-                    else e.currentTarget.blur();
-                  }}
-                />
-                {text ? (
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Clear search"
-                    onClick={() => (search('', true), field.current?.focus())}
-                  >
-                    <X size={18} />
-                  </button>
-                ) : (
-                  <kbd aria-hidden="true">/</kbd>
-                )}
-              </form>
-              <Link className="button primary wide-only" href={`${base}/new`}>
-                <Plus size={20} /> New part
-              </Link>
-              <Account
-                email={email}
-                demo={demo}
-                onReset={() => (store.reset(), go('/demo'), say('Demo stock restored'))}
-              />
-            </>
-          ) : (
-            route.page === 'landing' && (
-              <Link className="button plain" href="/login">
-                Sign in
-              </Link>
-            )
-          )}
-        </header>
-        <AnimatePresence mode="wait" initial={false}>
-          {/* Each screen is a drawer: pushed in to the left, the next one pulled out. */}
-          <motion.main
-            id="content"
-            tabIndex={-1}
-            key={key ? 'key' : keyOf(base, route)}
-            initial={{ x: far }}
-            animate={{ x: 0, transition: { duration: 0.44, ease: EASE } }}
-            exit={{ x: far, transition: { duration: 0.2, ease: [0.6, 0, 0.9, 0.5] } }}
-          >
-            <Arrive run={settle} />
-            {screen()}
-          </motion.main>
-        </AnimatePresence>
-        {inside && (
-          <nav className="bar" aria-label="Main, phone">
-            <Link {...tab(home, route.page === 'home')}>
-              <LayoutGrid size={22} /> Parts
-            </Link>
-            <Link {...tab(`${base}/drawers`, route.page === 'drawers' || route.page === 'drawer')}>
-              <Rows3 size={22} /> Drawers
-            </Link>
-            <Link {...tab(`${base}/new`, route.page === 'new')}>
-              <Plus size={22} /> New part
-            </Link>
-          </nav>
-        )}
+    <LazyMotion features={domAnimation} strict>
+      <MotionConfig reducedMotion="user">
+        <Loader on={loading} />
         <div
-          className="note"
-          role={note?.bad ? 'alert' : 'status'}
-          data-bad={note?.bad}
-          data-on={!!note}
+          className="app"
+          inert={loading === 'inert'}
+          data-page={key ? 'auth' : route.page}
+          data-inside={inside}
         >
-          {note?.text}
+          <a className="skip" href="#content">
+            Skip to content
+          </a>
+          <Stage
+            page={key ? 'auth' : route.page}
+            counts={inside ? counts : null}
+            painted={painted}
+            linkBase={inside ? base : '/demo'}
+            bare={inside}
+            ready={loading === 'done'}
+            onReady={sceneReady}
+          />
+          <header className="top">
+            <Link className="brand" href={inside ? home : '/'} aria-label="TreasureTrove home">
+              <TroveMark size={36} />
+              <span>treasuretrove</span>
+            </Link>
+            {inside ? (
+              <>
+                <nav aria-label="Main" className="tabs">
+                  <Link {...tab(home, route.page === 'home')}>Parts</Link>
+                  <Link
+                    {...tab(`${base}/drawers`, route.page === 'drawers' || route.page === 'drawer')}
+                  >
+                    Drawers
+                  </Link>
+                </nav>
+                <form
+                  role="search"
+                  className="search"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const hits = text.trim() ? searchParts(items, text) : [];
+                    if (hits.length === 1) go(`${base}/parts/${hits[0].id}`);
+                    else if (text.trim() && !hits.length && !store.loading)
+                      go(`${base}/new?id=${encodeURIComponent(text.trim())}`);
+                  }}
+                >
+                  <Search size={20} aria-hidden="true" />
+                  <input
+                    ref={field}
+                    aria-label="Search parts"
+                    placeholder="Part ID, name or shelf"
+                    autoComplete="off"
+                    spellCheck={false}
+                    enterKeyHint="search"
+                    value={text}
+                    maxLength={100}
+                    onChange={(e) =>
+                      (e.nativeEvent as InputEvent).isComposing
+                        ? setText(e.target.value)
+                        : search(e.target.value)
+                    }
+                    onCompositionEnd={(e) => search(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+                      if (text) search('', true);
+                      else e.currentTarget.blur();
+                    }}
+                  />
+                  {text ? (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Clear search"
+                      onClick={() => (search('', true), field.current?.focus())}
+                    >
+                      <X size={18} />
+                    </button>
+                  ) : (
+                    <kbd aria-hidden="true">/</kbd>
+                  )}
+                </form>
+                <Link className="button primary wide-only" href={`${base}/new`}>
+                  <Plus size={20} /> New part
+                </Link>
+                <Account
+                  email={email}
+                  demo={demo}
+                  onReset={() => (store.reset(), go('/demo'), say('Demo stock restored'))}
+                />
+              </>
+            ) : (
+              route.page === 'landing' && (
+                <Link className="button plain" href="/login">
+                  Sign in
+                </Link>
+              )
+            )}
+          </header>
+          <AnimatePresence mode="wait" initial={false}>
+            {/* Each screen is a drawer: pushed in to the left, the next one pulled out. */}
+            <m.main
+              id="content"
+              tabIndex={-1}
+              key={key ? 'key' : keyOf(base, route)}
+              initial={{ x: far }}
+              animate={{ x: 0, transition: { duration: 0.44, ease: EASE } }}
+              exit={{ x: far, transition: { duration: 0.2, ease: [0.6, 0, 0.9, 0.5] } }}
+            >
+              <Arrive run={settle} />
+              {screen()}
+            </m.main>
+          </AnimatePresence>
+          {inside && (
+            <nav className="bar" aria-label="Main, phone">
+              <Link {...tab(home, route.page === 'home')}>
+                <LayoutGrid size={22} /> Parts
+              </Link>
+              <Link
+                {...tab(`${base}/drawers`, route.page === 'drawers' || route.page === 'drawer')}
+              >
+                <Rows3 size={22} /> Drawers
+              </Link>
+              <Link {...tab(`${base}/new`, route.page === 'new')}>
+                <Plus size={22} /> New part
+              </Link>
+            </nav>
+          )}
+          <div
+            className="note"
+            role={note?.bad ? 'alert' : 'status'}
+            data-bad={note?.bad}
+            data-on={!!note}
+          >
+            {note?.text}
+          </div>
         </div>
-      </div>
-    </MotionConfig>
+      </MotionConfig>
+    </LazyMotion>
   );
 }
 

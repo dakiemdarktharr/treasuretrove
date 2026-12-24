@@ -39,7 +39,8 @@ export default function Auth({ mode, onKey }: { mode: Mode; onKey: (key: string)
     }
   };
   return (
-    <form className="door form" onSubmit={submit}>
+    // `post` keeps the password out of the address if this is ever sent before the script has loaded.
+    <form className="door form" method="post" onSubmit={submit}>
       <h1>{TITLE[mode]}</h1>
       <label>
         Email

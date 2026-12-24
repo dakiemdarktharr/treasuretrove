@@ -8,6 +8,10 @@ export default defineConfig({
     baseURL: process.env.TEST_BASE_URL || 'http://127.0.0.1:4310',
     channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge',
     headless: true,
+    // The cabinet is only drawn in 3D on a real graphics chip.
+    launchOptions: {
+      args: process.platform === 'win32' ? ['--use-angle=d3d11', '--ignore-gpu-blocklist'] : [],
+    },
     viewport: { width: 1440, height: 960 },
     trace: 'retain-on-failure',
   },

@@ -5,7 +5,13 @@ const config: NextConfig = {
   // Stops `next dev` from rewriting AGENTS.md.
   experimental: { agentUpgrade: false },
   async headers() {
+    const picture = [
+      { key: 'Cache-Control', value: 'public, max-age=604800, stale-while-revalidate=2592000' },
+    ];
     return [
+      { source: '/posters/:path*', headers: picture },
+      { source: '/objects/:path*', headers: picture },
+      { source: '/cabinet.webp', headers: picture },
       {
         source: '/(.*)',
         headers: [

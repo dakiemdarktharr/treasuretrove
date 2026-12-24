@@ -243,6 +243,74 @@ button:disabled {
   font-size: var(--t3);
 }
 
+/* Loading screen: the first visit only. It leaves like every other screen, as a drawer pushed in. */
+.loader {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 32px;
+  background: var(--butter);
+  border-right: 2px solid transparent;
+  transition: transform 0.5s cubic-bezier(0.6, 0, 0.2, 1);
+  animation: give-up 0.01s 12s forwards;
+}
+.loader[data-on='false'] {
+  border-color: var(--ink);
+  transform: translateX(-100%);
+}
+:root:has(.loader[data-on='true']) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  background: var(--butter);
+}
+.loader-case {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  width: min(520px, 80vw);
+  padding: 10px;
+  border: var(--line);
+  background: #c65336;
+}
+.loader-case > span {
+  position: relative;
+  overflow: hidden;
+  border: var(--line);
+  animation: nudge 1.2s calc(2.3s + var(--i) * 0.1s) infinite;
+}
+.loader svg {
+  display: block;
+}
+.loader-case svg {
+  width: 100%;
+}
+.loader .fill {
+  position: absolute;
+  inset: 0;
+  animation: slide-in 0.42s calc(0.15s + var(--i) * 0.2s) var(--push) backwards;
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(-101%);
+  }
+}
+@keyframes nudge {
+  12% {
+    transform: translateY(-5px);
+  }
+  30% {
+    transform: none;
+  }
+}
+@keyframes give-up {
+  to {
+    visibility: hidden;
+  }
+}
+
 /* Cabinet */
 .app {
   position: relative;

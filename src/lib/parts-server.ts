@@ -2,7 +2,8 @@ import sharp from 'sharp';
 import { MongoServerError, ObjectId, type Db } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from './security';
-import { partSchema, normalizeId, suggestGroup, resolveGroup } from './inventory';
+import { normalizeId, suggestGroup, resolveGroup } from './inventory';
+import { partSchema } from './part-schema';
 import type { LockRecord, PartRecord } from './db';
 
 export const PART_LIMIT = 500;

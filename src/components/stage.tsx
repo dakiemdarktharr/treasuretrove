@@ -14,6 +14,10 @@ import { Link } from '@/lib/nav';
 import { stage } from '@/lib/stage';
 import type { CabinetScene } from '@/three/cabinet-scene';
 
+// Starts downloading with the page itself instead of waiting for the first render.
+const model = typeof window === 'undefined' ? null : import('@/three/cabinet-scene');
+model?.catch(() => {});
+const rest = () => new Promise((r) => setTimeout(r));
 const OUTLINES = DRAWERS.map((d) => ({
   ...d,
   points: drawerOutline(d),
@@ -28,12 +32,17 @@ export default function Stage({
   painted,
   linkBase,
   bare,
+  ready,
+  onReady,
 }: {
   page: string;
   counts: Map<string, number> | null;
   painted: Set<string>;
   linkBase: string;
   bare: boolean;
+  /** The loading screen has gone. */
+  ready: boolean;
+  onReady: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const slot = useRef<HTMLDivElement>(null);
@@ -83,20 +92,44 @@ export default function Stage({
   hide.current = () => tip.current && !tip.current.hidden && hover(null);
   useEffect(() => {
     let gone = false;
-    const idle = window.setTimeout(async () => {
+    let made: CabinetScene | null = null;
+    const start = async () => {
       try {
-        const { CabinetScene } = await import('@/three/cabinet-scene');
+        const { CabinetScene } = (await model)!;
         if (gone || !canvas.current) return;
-        scene.current = new CabinetScene(canvas.current);
-        scene.current.setReduced(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-        scene.current.resize(canvas.current.clientWidth, canvas.current.clientHeight);
+        const { clientWidth, clientHeight } = canvas.current;
+        made = new CabinetScene(canvas.current, true);
+        made.setReduced(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        let since = performance.now();
+        for (const _ of made.build()) {
+          if (performance.now() - since < 12) continue;
+          await rest();
+          if (gone) return;
+          since = performance.now();
+        }
+        made.resize(clientWidth, clientHeight);
+        scene.current = made;
         push();
-        requestAnimationFrame(() => requestAnimationFrame(() => !gone && setMode('live')));
+        await made.prepare();
+        if (gone) return;
+        setMode('live');
+        // While nothing else is going on, model what is inside the drawers.
+        for (const d of DRAWERS) {
+          await new Promise<unknown>((r) =>
+            'requestIdleCallback' in window ? requestIdleCallback(r) : setTimeout(r, 60),
+          );
+          if (gone) return;
+          made.warm(d.slug);
+        }
       } catch {
-        // No WebGL: the still picture and the coloured outlines carry on.
-        if (!gone) setMode('still');
+        // No WebGL, or too slow for it: the still picture and the coloured outlines carry on.
+        if (gone) return;
+        made?.dispose();
+        scene.current = null;
+        setMode('still');
       }
-    }, 60);
+    };
+    void start();
     const resize = () => {
       if (canvas.current)
         scene.current?.resize(canvas.current.clientWidth, canvas.current.clientHeight);
@@ -116,15 +149,17 @@ export default function Stage({
     window.addEventListener('scroll', scrolled, { passive: true });
     return () => {
       gone = true;
-      clearTimeout(idle);
       off();
       window.removeEventListener('scroll', scrolled);
       window.removeEventListener('resize', resize);
       el?.removeEventListener('webglcontextlost', lost);
-      scene.current?.dispose();
+      made?.dispose();
       scene.current = null;
     };
   }, [push]);
+  useEffect(() => {
+    if (mode !== 'loading') onReady();
+  }, [mode, onReady]);
   useEffect(() => scene.current?.setReduced(reduced), [reduced, mode]);
   useLayoutEffect(push, [push, page, painted]);
   useEffect(() => {
@@ -154,7 +189,7 @@ export default function Stage({
           viewBox={`${view.cx - view.w / 2} ${-(view.cy + view.h / 2)} ${view.w} ${view.h}`}
           onPointerLeave={() => hover(null)}
         >
-          {mode !== 'live' && (
+          {(mode === 'still' || (ready && mode === 'loading')) && (
             <image
               href="/cabinet.webp"
               x={CABINET_VIEW.cx - STILL.w / 2}

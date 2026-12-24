@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeId,
-  partSchema,
   searchParts,
   suggestGroup,
   resolveGroup,
   type Part,
 } from '../src/lib/inventory';
+import { partSchema } from '../src/lib/part-schema';
 const part = (overrides: Partial<Part>): Part => ({
   id: '1',
   partId: 'ESP32-WROOM-32',

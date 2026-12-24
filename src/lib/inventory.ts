@@ -1,7 +1,4 @@
-import { z } from 'zod';
 import { CATEGORIES } from './categories';
-// zod tests for eval() support otherwise, which the page's security policy blocks and reports.
-z.config({ jitless: true });
 export { FAMILIES } from './categories';
 export const GROUPS = CATEGORIES;
 export type GroupName = (typeof GROUPS)[number]['name'];
@@ -24,26 +21,6 @@ export const normalizeId = (id: string) =>
     .normalize('NFKC')
     .toLowerCase()
     .replace(/[\s_-]+/g, '');
-const optionalText = (max: number) => z.string().trim().max(max).default('');
-export const partSchema = z.object({
-  partId: z
-    .string()
-    .trim()
-    .min(1, 'Enter a part ID.')
-    .max(100, 'Keep the ID under 100 characters.')
-    .refine((v) => /[\p{L}\p{N}]/u.test(v), 'Use a letter or number in the ID.'),
-  quantity: z
-    .number()
-    .int('Use a whole number.')
-    .min(0, 'Quantity cannot be negative.')
-    .max(1_000_000, 'Maximum quantity is 1,000,000.'),
-  name: optionalText(150),
-  type: optionalText(100),
-  usage: optionalText(500),
-  location: optionalText(100),
-  notes: optionalText(2000),
-  group: z.enum(GROUPS.map((g) => g.name) as [GroupName, ...GroupName[]]).optional(),
-});
 // Specific devices precede overlapping generic words. Part identity wins over intended use.
 const priority = [
   'buck-boost',
